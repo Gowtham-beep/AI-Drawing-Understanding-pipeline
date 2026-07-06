@@ -1,0 +1,19 @@
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Project Specific
+uploads/
+.env
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
