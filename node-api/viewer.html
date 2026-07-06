@@ -3,13 +3,16 @@
 <head>
   <title>Floor Plan Verification</title>
   <style>
-    body { font-family: sans-serif; padding: 20px; background: #f8f9fa; color: #333; }
+    body { font-family: sans-serif; padding: 20px; background: #f8f9fa; color: #333; margin: 0; }
     .controls { margin-bottom: 20px; display: flex; gap: 10px; align-items: center; }
     input, button { padding: 8px; font-size: 14px; }
+    
+    #main-layout { display: flex; gap: 20px; align-items: flex-start; }
+    
     #container {
       position: relative;
       display: inline-block;
-      max-width: 1200px; /* Scale down so it fits on most screens */
+      max-width: 1200px;
       background: white;
       box-shadow: 0 4px 6px rgba(0,0,0,0.1);
     }
@@ -24,19 +27,47 @@
       box-sizing: border-box;
       pointer-events: none;
     }
+    .structural-label {
+      font-size: 9px;
+      background: rgba(255,255,255,0.8);
+      color: inherit;
+      padding: 0 2px;
+      position: absolute;
+      top: 0; left: 0;
+    }
     .room-label {
       position: absolute;
-      top: -2px; left: -2px;
       background: rgba(255,255,255,0.95);
       font-size: 13px;
       font-weight: bold;
       padding: 2px 6px;
       pointer-events: none;
       border: 1px solid;
+      white-space: nowrap;
+      z-index: 10;
     }
+    
     .legend { margin-bottom: 20px; display: flex; gap: 20px; font-size: 14px; }
     .legend-item { display: flex; align-items: center; gap: 8px; }
     .legend-box { width: 16px; height: 16px; border: 2px solid; }
+    
+    #side-panel {
+      width: 320px;
+      background: white;
+      padding: 15px;
+      box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+      display: none;
+      max-height: 80vh;
+      overflow-y: auto;
+    }
+    #side-panel h3 { margin-top: 0; font-size: 16px; }
+    .side-panel-item {
+      padding: 8px;
+      border-left: 4px solid #DC2626;
+      background: rgba(220, 38, 38, 0.05);
+      margin-bottom: 8px;
+      font-size: 13px;
+    }
   </style>
 </head>
 <body>
@@ -45,20 +76,35 @@
     <input type="text" id="job-id" placeholder="Paste Job ID here" style="width: 320px;">
     <input type="number" id="page-num" value="1" style="width: 80px;" placeholder="Page">
     <button onclick="loadData()">Load Overlay</button>
+    <label style="margin-left: 20px; cursor: pointer; display: flex; align-items: center; gap: 5px;">
+      <input type="checkbox" id="toggle-noise" onchange="renderOverlays()"> 
+      Show non-room text (legend/title)
+    </label>
   </div>
   
   <div class="legend">
     <div class="legend-item"><div class="legend-box" style="border-color: #10b981; background: rgba(16,185,129,0.1);"></div>Confirmed Room</div>
-    <div class="legend-item"><div class="legend-box" style="border-color: #f59e0b; background: rgba(245,158,11,0.1);"></div>Needs Review (Room/OCR)</div>
-    <div class="legend-item"><div class="legend-box" style="border-color: rgba(156,163,175,0.8); background: rgba(156,163,175,0.15);"></div>Structural (Wall, Door, etc)</div>
+    <div class="legend-item"><div class="legend-box" style="border-color: #DC2626; background: rgba(220,38,38,0.1);"></div>Needs Review</div>
+    <div class="legend-item"><div class="legend-box" style="border-color: rgba(100,100,100,1); background: transparent;"></div>Structural</div>
   </div>
 
-  <div id="container">
-    <img id="floorplan-img" src="" alt="Floor plan will appear here" style="display: none;">
-    <div id="overlays"></div>
+  <div id="main-layout">
+    <div id="container">
+      <img id="floorplan-img" src="" alt="Floor plan will appear here" style="display: none;">
+      <div id="overlays"></div>
+    </div>
+    
+    <div id="side-panel">
+      <h3>Legend & Title Text</h3>
+      <div id="side-panel-content"></div>
+    </div>
   </div>
 
   <script>
+    let currentData = null;
+    let currentScaleX = 1;
+    let currentScaleY = 1;
+
     async function loadData() {
       const jobId = document.getElementById('job-id').value.trim();
       const pageNum = document.getElementById('page-num').value;
@@ -69,61 +115,182 @@
         const txt = await res.text();
         return alert(`Failed to load data: ${res.status} ${txt}`);
       }
-      const data = await res.json();
+      currentData = await res.json();
       
       const img = document.getElementById('floorplan-img');
-      const overlays = document.getElementById('overlays');
-      overlays.innerHTML = ''; // clear existing overlays
       
       img.onload = () => {
         img.style.display = 'block';
-        
-        // Calculate dynamic scaling factor (actual display size vs original image size)
-        const scaleX = img.width / img.naturalWidth;
-        const scaleY = img.height / img.naturalHeight;
-        
-        // 1. Draw Structural Detections (Background layer)
-        data.detections.forEach(d => {
-          if (d.type !== 'structural') return; // text is handled by rooms now
-          const div = document.createElement('div');
-          div.className = 'box';
-          div.style.left = (d.x * scaleX) + 'px';
-          div.style.top = (d.y * scaleY) + 'px';
-          div.style.width = (d.width * scaleX) + 'px';
-          div.style.height = (d.height * scaleY) + 'px';
-          div.style.borderColor = 'rgba(156, 163, 175, 0.8)'; // Gray
-          div.style.backgroundColor = 'rgba(156, 163, 175, 0.15)';
-          overlays.appendChild(div);
-        });
-        
-        // 2. Draw Rooms (Foreground layer)
-        data.rooms.forEach(r => {
-          const div = document.createElement('div');
-          div.className = 'box';
-          div.style.left = (r.x * scaleX) + 'px';
-          div.style.top = (r.y * scaleY) + 'px';
-          div.style.width = (r.width * scaleX) + 'px';
-          div.style.height = (r.height * scaleY) + 'px';
-          
-          let color = r.needs_review ? '#f59e0b' : '#10b981'; // Amber vs Green
-          let bgColor = r.needs_review ? 'rgba(245, 158, 11, 0.1)' : 'rgba(16, 185, 129, 0.1)';
-          
-          div.style.borderColor = color;
-          div.style.backgroundColor = bgColor;
-          
-          const label = document.createElement('div');
-          label.className = 'room-label';
-          label.textContent = r.room_label + (r.needs_review ? ' (Review)' : '');
-          label.style.borderColor = color;
-          label.style.color = color;
-          
-          div.appendChild(label);
-          overlays.appendChild(div);
-        });
+        currentScaleX = img.width / img.naturalWidth;
+        currentScaleY = img.height / img.naturalHeight;
+        renderOverlays();
       };
       
-      // Setting src triggers the onload event
-      img.src = data.imageUrl;
+      img.src = currentData.imageUrl;
+    }
+    
+    function isNoiseText(rawText) {
+      if (!rawText) return false;
+      const cleanText = rawText.trim();
+      const lowerRaw = cleanText.toLowerCase();
+      const isFloorHeader = /^(first|second|third|fourth|ground)\s+floor$/i.test(cleanText);
+      const isTooLong = cleanText.length > 40;
+      const hasLegendKeywords = ["alarm", "extinguisher", "egress", "shut off", "exit", "means of"].some(kw => lowerRaw.includes(kw));
+      const isTitleText = cleanText === cleanText.toUpperCase() && cleanText.length > 15;
+      return isFloorHeader || isTooLong || hasLegendKeywords || isTitleText;
+    }
+
+    function checkCollision(r1, r2) {
+      const r1_top = r1.top;
+      const r1_bottom = r1.top + 22;
+      const r1_left = r1.left;
+      const r1_right = r1.left + (r1.text.length * 8);
+
+      const r2_top = r2.top;
+      const r2_bottom = r2.top + 22;
+      const r2_left = r2.left;
+      const r2_right = r2.left + (r2.text.length * 8);
+
+      return !(r1_right < r2_left || 
+               r1_left > r2_right || 
+               r1_bottom < r2_top || 
+               r1_top > r2_bottom);
+    }
+    
+    function calculateIoU(b1, b2) {
+      const x_left = Math.max(b1.x, b2.x);
+      const y_top = Math.max(b1.y, b2.y);
+      const x_right = Math.min(b1.x + b1.width, b2.x + b2.width);
+      const y_bottom = Math.min(b1.y + b1.height, b2.y + b2.height);
+
+      if (x_right < x_left || y_bottom < y_top) return 0.0;
+      
+      const intersection_area = (x_right - x_left) * (y_bottom - y_top);
+      const b1_area = b1.width * b1.height;
+      const b2_area = b2.width * b2.height;
+      
+      return intersection_area / (b1_area + b2_area - intersection_area);
+    }
+
+    function renderOverlays() {
+      if (!currentData) return;
+      
+      const overlays = document.getElementById('overlays');
+      const sidePanelContent = document.getElementById('side-panel-content');
+      const sidePanel = document.getElementById('side-panel');
+      const showNoise = document.getElementById('toggle-noise').checked;
+      
+      overlays.innerHTML = '';
+      sidePanelContent.innerHTML = '';
+      let hasSidePanelItems = false;
+      
+      // 1. Filter, deduplicate, and draw Structural Detections
+      let finalDetections = [];
+      currentData.detections.forEach(d => {
+        if (d.type !== 'structural') return;
+        
+        // Filter out low confidence Walls
+        if (d.label.toLowerCase() === 'wall' && d.confidence < 0.5) return;
+        
+        // Deduplicate overlap > 50%
+        const duplicateIndex = finalDetections.findIndex(fd => fd.label === d.label && calculateIoU(fd, d) > 0.5);
+        if (duplicateIndex !== -1) {
+           if (d.confidence > finalDetections[duplicateIndex].confidence) {
+              finalDetections[duplicateIndex] = {...d};
+           }
+        } else {
+           finalDetections.push({...d});
+        }
+      });
+      
+      finalDetections.forEach(d => {
+        const div = document.createElement('div');
+        div.className = 'box';
+        div.style.left = (d.x * currentScaleX) + 'px';
+        div.style.top = (d.y * currentScaleY) + 'px';
+        div.style.width = (d.width * currentScaleX) + 'px';
+        div.style.height = (d.height * currentScaleY) + 'px';
+        
+        const isRed = d.needs_review || d.confidence < 0.5;
+        div.style.borderColor = isRed ? '#DC2626' : 'rgba(100, 100, 100, 1.0)';
+        // No fill/shading for structural boxes
+        div.style.backgroundColor = 'transparent'; 
+        
+        // Inline tag
+        const label = document.createElement('div');
+        label.className = 'structural-label';
+        label.textContent = d.label;
+        if (isRed) {
+          label.style.color = '#DC2626';
+          label.style.fontWeight = 'bold';
+        }
+        div.appendChild(label);
+        
+        overlays.appendChild(div);
+      });
+      
+      // 2. Filter and Draw Rooms
+      const placedLabels = [];
+      
+      currentData.rooms.forEach(r => {
+        const noise = isNoiseText(r.raw_ocr_text);
+        
+        if (noise) {
+          if (!showNoise) return; // Hide completely if untoggled
+          // Stack in side panel
+          const div = document.createElement('div');
+          div.className = 'side-panel-item';
+          div.textContent = r.raw_ocr_text;
+          sidePanelContent.appendChild(div);
+          hasSidePanelItems = true;
+          return;
+        }
+        
+        const div = document.createElement('div');
+        div.className = 'box';
+        div.style.left = (r.x * currentScaleX) + 'px';
+        div.style.top = (r.y * currentScaleY) + 'px';
+        div.style.width = (r.width * currentScaleX) + 'px';
+        div.style.height = (r.height * currentScaleY) + 'px';
+        
+        const color = r.needs_review ? '#DC2626' : '#10b981'; // Red vs Green
+        const bgColor = r.needs_review ? 'rgba(220, 38, 38, 0.1)' : 'rgba(16, 185, 129, 0.1)';
+        
+        div.style.borderColor = color;
+        div.style.backgroundColor = bgColor;
+        
+        const label = document.createElement('div');
+        label.className = 'room-label';
+        label.textContent = r.room_label + (r.needs_review ? ' (Review)' : '');
+        label.style.borderColor = color;
+        label.style.color = color;
+        
+        // Basic collision avoidance
+        let labelTop = (r.y * currentScaleY) - 2;
+        let labelLeft = (r.x * currentScaleX) - 2;
+        let labelData = { top: labelTop, left: labelLeft, text: label.textContent };
+        
+        let collision = true;
+        let attempts = 0;
+        while (collision && attempts < 10) {
+          collision = placedLabels.some(pl => checkCollision(labelData, pl));
+          if (collision) {
+            labelTop += 24; // bump down by approx row height
+            labelData.top = labelTop;
+            attempts++;
+          }
+        }
+        
+        placedLabels.push(labelData);
+        
+        label.style.top = (labelTop - (r.y * currentScaleY)) + 'px';
+        label.style.left = (labelLeft - (r.x * currentScaleX)) + 'px';
+        
+        div.appendChild(label);
+        overlays.appendChild(div);
+      });
+      
+      sidePanel.style.display = (hasSidePanelItems && showNoise) ? 'block' : 'none';
     }
   </script>
 </body>
