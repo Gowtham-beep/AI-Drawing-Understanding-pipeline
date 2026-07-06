@@ -239,6 +239,7 @@
       let finalDetections = [];
       currentData.detections.forEach(d => {
         if (d.type !== 'structural') return;
+        if (d.label.toLowerCase() === 'wall') return; // Skip walls, rendered as lines now
         
         // Deduplicate overlap > 50%
         const duplicateIndex = finalDetections.findIndex(fd => fd.label === d.label && calculateIoU(fd, d) > 0.5);
@@ -292,6 +293,34 @@
         
         overlays.appendChild(div);
       });
+      
+      // 1.5 Draw Wall Lines (SVG)
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.style.position = 'absolute';
+      svg.style.top = '0';
+      svg.style.left = '0';
+      svg.style.width = '100%';
+      svg.style.height = '100%';
+      svg.style.overflow = 'visible';
+      svg.style.pointerEvents = 'none';
+      overlays.appendChild(svg);
+      
+      if (currentData.wallSegments) {
+        currentData.wallSegments.forEach(ws => {
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          line.setAttribute('x1', ws.x1 * currentScaleX);
+          line.setAttribute('y1', ws.y1 * currentScaleY);
+          line.setAttribute('x2', ws.x2 * currentScaleX);
+          line.setAttribute('y2', ws.y2 * currentScaleY);
+          
+          const color = ws.needs_review ? '#DC2626' : '#9333EA'; // Red if low support, else purple
+          line.setAttribute('stroke', color);
+          line.setAttribute('stroke-width', '3');
+          line.setAttribute('stroke-linecap', 'round');
+          
+          svg.appendChild(line);
+        });
+      }
       
       // 2. Filter and Draw Rooms
       const placedLabels = [];

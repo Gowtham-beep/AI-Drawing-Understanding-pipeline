@@ -173,6 +173,175 @@ async def extract_text(request: ImageRequest):
         
     return OcrResponse(text_regions=text_regions)
 
+import cv2
+import numpy as np
+import base64
+import math
+
+CANNY_LOW = 50
+CANNY_HIGH = 150
+HOUGH_MIN_LENGTH = 60
+HOUGH_MAX_GAP = 15
+HOUGH_THRESHOLD = 40
+WALL_BOX_MARGIN = 20
+
+class VectorizeRequest(BaseModel):
+    image_path: str
+    wall_boxes: List[BBox]
+
+class WallLine(BaseModel):
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    length: float
+    support_score: float
+
+class VectorizeResponse(BaseModel):
+    wall_lines: List[WallLine]
+    debug_binary: Optional[str] = None
+    debug_edges: Optional[str] = None
+
+def angle(x1, y1, x2, y2):
+    return math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180
+
+def dist(x1, y1, x2, y2):
+    return math.hypot(x2 - x1, y2 - y1)
+
+def merge_collinear_segments(lines, max_angle_diff=5.0, max_dist=25.0):
+    if not lines:
+        return []
+    
+    merged = []
+    used = [False] * len(lines)
+    
+    for i, l1 in enumerate(lines):
+        if used[i]: continue
+        group = [l1]
+        used[i] = True
+        
+        while True:
+            added = False
+            for j, l2 in enumerate(lines):
+                if used[j]: continue
+                can_merge = False
+                for g in group:
+                    a1 = angle(*g)
+                    a2 = angle(*l2)
+                    da = abs(a1 - a2)
+                    da = min(da, 180 - da)
+                    if da > max_angle_diff:
+                        continue
+                    
+                    dists = [
+                        dist(g[0], g[1], l2[0], l2[1]),
+                        dist(g[0], g[1], l2[2], l2[3]),
+                        dist(g[2], g[3], l2[0], l2[1]),
+                        dist(g[2], g[3], l2[2], l2[3])
+                    ]
+                    if min(dists) < max_dist:
+                        can_merge = True
+                        break
+                
+                if can_merge:
+                    group.append(l2)
+                    used[j] = True
+                    added = True
+            
+            if not added:
+                break
+                
+        pts = []
+        for g in group:
+            pts.extend([(g[0], g[1]), (g[2], g[3])])
+        
+        max_d = -1
+        best_pair = (pts[0], pts[1])
+        for p1 in pts:
+            for p2 in pts:
+                d = dist(p1[0], p1[1], p2[0], p2[1])
+                if d > max_d:
+                    max_d = d
+                    best_pair = (p1, p2)
+                    
+        merged.append([best_pair[0][0], best_pair[0][1], best_pair[1][0], best_pair[1][1]])
+        
+    return merged
+
+def calc_support_score(x1, y1, x2, y2, edges):
+    l = dist(x1, y1, x2, y2)
+    steps = int(l)
+    if steps == 0: return 0.0
+    samples = 0
+    hits = 0
+    for i in range(steps + 1):
+        t = i / steps
+        x = int(x1 + t * (x2 - x1))
+        y = int(y1 + t * (y2 - y1))
+        if 0 <= y < edges.shape[0] and 0 <= x < edges.shape[1]:
+            samples += 1
+            if edges[y, x] > 0:
+                hits += 1
+    return hits / samples if samples > 0 else 0.0
+
+@app.post("/vectorize-walls", response_model=VectorizeResponse)
+async def vectorize_walls(request: VectorizeRequest, debug: bool = False):
+    absolute_image_path = os.path.abspath(os.path.join(OUTPUT_BASE_DIR, request.image_path))
+    if not os.path.exists(absolute_image_path):
+        raise HTTPException(status_code=404, detail="Image file not found")
+        
+    img = cv2.imread(absolute_image_path, cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise HTTPException(status_code=500, detail="Failed to read image")
+        
+    _, binary = cv2.threshold(img, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    kernel = np.ones((3, 3), np.uint8)
+    dilated = cv2.dilate(binary, kernel, iterations=1)
+    edges = cv2.Canny(dilated, CANNY_LOW, CANNY_HIGH)
+    
+    lines = cv2.HoughLinesP(edges, 1, np.pi/180, HOUGH_THRESHOLD, minLineLength=HOUGH_MIN_LENGTH, maxLineGap=HOUGH_MAX_GAP)
+    
+    raw_lines = []
+    if lines is not None:
+        for line in lines:
+            x1, y1, x2, y2 = line.flatten()
+            raw_lines.append([int(x1), int(y1), int(x2), int(y2)])
+            
+    filtered_lines = []
+    for l in raw_lines:
+        mx = (l[0] + l[2]) / 2.0
+        my = (l[1] + l[3]) / 2.0
+        keep = False
+        for box in request.wall_boxes:
+            if (box.x - WALL_BOX_MARGIN <= mx <= box.x + box.width + WALL_BOX_MARGIN) and \
+               (box.y - WALL_BOX_MARGIN <= my <= box.y + box.height + WALL_BOX_MARGIN):
+                keep = True
+                break
+        if keep:
+            filtered_lines.append(l)
+            
+    merged_lines = merge_collinear_segments(filtered_lines)
+    
+    print(f"Hough lines: {len(raw_lines)} -> Filtered: {len(filtered_lines)} -> Merged: {len(merged_lines)}")
+    
+    wall_lines = []
+    for l in merged_lines:
+        score = calc_support_score(l[0], l[1], l[2], l[3], edges)
+        wall_lines.append(WallLine(
+            x1=l[0], y1=l[1], x2=l[2], y2=l[3],
+            length=dist(l[0], l[1], l[2], l[3]),
+            support_score=score
+        ))
+        
+    resp = VectorizeResponse(wall_lines=wall_lines)
+    if debug:
+        _, buffer = cv2.imencode('.png', binary)
+        resp.debug_binary = base64.b64encode(buffer).decode('utf-8')
+        _, buffer2 = cv2.imencode('.png', edges)
+        resp.debug_edges = base64.b64encode(buffer2).decode('utf-8')
+        
+    return resp
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)

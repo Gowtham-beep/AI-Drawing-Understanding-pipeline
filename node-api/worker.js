@@ -7,6 +7,7 @@ const correlateRooms = require('./correlateRooms');
 const PYTHON_API_URL = process.env.PYTHON_API_URL || 'http://localhost:8000/rasterize';
 const PYTHON_DETECT_URL = process.env.PYTHON_DETECT_URL || 'http://localhost:8000/detect';
 const PYTHON_OCR_URL = process.env.PYTHON_OCR_URL || 'http://localhost:8000/ocr';
+const PYTHON_VECTORIZE_URL = process.env.PYTHON_VECTORIZE_URL || 'http://localhost:8000/vectorize-walls';
 
 const worker = new Worker('pdf-processing', async job => {
   const { jobId, pdfPath } = job.data;
@@ -43,6 +44,35 @@ const worker = new Worker('pdf-processing', async job => {
         }
       } catch (e) {
         console.error(`Detection failed for page ${page.page_number}:`, e.message);
+      }
+      
+      // Call Vectorize Walls
+      try {
+        const wallBoxes = [];
+        const wallRes = await db.query(
+          "SELECT bbox_x, bbox_y, bbox_width, bbox_height FROM detections WHERE page_id = $1 AND type = 'structural' AND label ILIKE 'wall' AND confidence >= 0.5",
+          [pageId]
+        );
+        for (const row of wallRes.rows) {
+          wallBoxes.push({
+            x: row.bbox_x, y: row.bbox_y, width: row.bbox_width, height: row.bbox_height
+          });
+        }
+        
+        const vecRes = await axios.post(PYTHON_VECTORIZE_URL, {
+          image_path: page.image_path,
+          wall_boxes: wallBoxes
+        });
+        
+        for (const line of vecRes.data.wall_lines) {
+          const needsReview = line.support_score < 0.6;
+          await db.query(
+            "INSERT INTO wall_segments (page_id, x1, y1, x2, y2, length, support_score, needs_review) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            [pageId, line.x1, line.y1, line.x2, line.y2, line.length, line.support_score, needsReview]
+          );
+        }
+      } catch (e) {
+        console.error(`Wall vectorization failed for page ${page.page_number}:`, e.message);
       }
       
       // Call OCR

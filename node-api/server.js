@@ -177,7 +177,10 @@ fastify.get('/api/job/:id/page/:pageNumber/overlay-data', async (request, reply)
     const roomRes = await db.query('SELECT room_label, raw_ocr_text, confidence, bbox_x as x, bbox_y as y, bbox_width as width, bbox_height as height, needs_review, exclusion_reason FROM rooms WHERE page_id = $1', [pageId]);
     const rooms = roomRes.rows;
     
-    return { imageUrl, detections, rooms };
+    const wallRes = await db.query('SELECT x1, y1, x2, y2, length, support_score, needs_review FROM wall_segments WHERE page_id = $1', [pageId]);
+    const wallSegments = wallRes.rows;
+    
+    return { imageUrl, detections, rooms, wallSegments };
   } catch (error) {
     return reply.code(500).send({ error: 'Internal server error' });
   }
