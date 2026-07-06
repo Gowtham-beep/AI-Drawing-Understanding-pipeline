@@ -124,7 +124,7 @@ fastify.get('/api/job/:id/rooms', async (request, reply) => {
     const result = await db.query(`
       SELECT p.page_number, r.id, r.room_label, r.raw_ocr_text, r.confidence, 
              r.bbox_x as x, r.bbox_y as y, r.bbox_width as width, r.bbox_height as height, 
-             r.matched_wall_ids, r.needs_review
+             r.matched_wall_ids, r.needs_review, r.exclusion_reason
       FROM rooms r
       JOIN pages p ON r.page_id = p.id
       WHERE p.job_id = $1
@@ -144,7 +144,8 @@ fastify.get('/api/job/:id/rooms', async (request, reply) => {
         confidence: row.confidence,
         bbox: { x: row.x, y: row.y, width: row.width, height: row.height },
         matched_wall_ids: row.matched_wall_ids,
-        needs_review: row.needs_review
+        needs_review: row.needs_review,
+        exclusion_reason: row.exclusion_reason
       });
     }
     
@@ -173,7 +174,7 @@ fastify.get('/api/job/:id/page/:pageNumber/overlay-data', async (request, reply)
     const detRes = await db.query('SELECT type, label, confidence, bbox_x as x, bbox_y as y, bbox_width as width, bbox_height as height, needs_review FROM detections WHERE page_id = $1', [pageId]);
     const detections = detRes.rows;
     
-    const roomRes = await db.query('SELECT room_label, raw_ocr_text, confidence, bbox_x as x, bbox_y as y, bbox_width as width, bbox_height as height, needs_review FROM rooms WHERE page_id = $1', [pageId]);
+    const roomRes = await db.query('SELECT room_label, raw_ocr_text, confidence, bbox_x as x, bbox_y as y, bbox_width as width, bbox_height as height, needs_review, exclusion_reason FROM rooms WHERE page_id = $1', [pageId]);
     const rooms = roomRes.rows;
     
     return { imageUrl, detections, rooms };

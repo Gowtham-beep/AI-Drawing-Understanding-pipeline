@@ -4,12 +4,15 @@ const db = require('./db');
 const ROOM_DICTIONARY = [
   "Bedroom", "Bathroom", "Kitchen", "Living Room", "Dining Room",
   "Dining", "Study", "Utility", "WC", "En-suite", "Garage", "Hallway",
-  "Office", "Closet", "Master Bedroom"
+  "Office", "Closet", "Master Bedroom", "Laundry", "Laundry Room",
+  "Living / Dining", "Living/Dining", "Mudroom", "Pantry", "Foyer",
+  "Powder Room", "Half Bath"
 ];
 
 
 const WALL_RADIUS_PX = 300;
 const X_GAP_THRESHOLD_PX = 40;
+const DRAWING_ENVELOPE_MARGIN = 150;
 
 function boxesOverlapY(b1, b2) {
   // Check if two boxes overlap vertically
@@ -49,6 +52,25 @@ async function correlateRooms(pageId) {
   
   const textDetections = detections.filter(d => d.type === 'text_label');
   const wallDetections = detections.filter(d => d.type === 'structural' && d.label.toLowerCase() === 'wall');
+  const allStructural = detections.filter(d => d.type === 'structural' && d.confidence >= 0.5);
+  
+  let envelope = null;
+  if (allStructural.length > 0) {
+    const minX = Math.min(...allStructural.map(d => d.bbox_x));
+    const minY = Math.min(...allStructural.map(d => d.bbox_y));
+    const maxX = Math.max(...allStructural.map(d => d.bbox_x + d.bbox_width));
+    const maxY = Math.max(...allStructural.map(d => d.bbox_y + d.bbox_height));
+    
+    envelope = {
+      minX: minX - DRAWING_ENVELOPE_MARGIN,
+      minY: minY - DRAWING_ENVELOPE_MARGIN,
+      maxX: maxX + DRAWING_ENVELOPE_MARGIN,
+      maxY: maxY + DRAWING_ENVELOPE_MARGIN
+    };
+    console.log(`[correlateRooms] Page ${pageId} envelope: x:[${envelope.minX}, ${envelope.maxX}], y:[${envelope.minY}, ${envelope.maxY}]`);
+  } else {
+    console.warn(`[correlateRooms] WARNING: No valid structural detections for page ${pageId}, skipping spatial envelope filter.`);
+  }
   
   // Step A: Merge adjacent text boxes
   let mergedTexts = [];
@@ -108,16 +130,43 @@ async function correlateRooms(pageId) {
     const rawText = merged.text;
     const lowerRaw = rawText.toLowerCase();
     
+    const roomCenter = computeCenter(merged);
+    let exclusionReason = null;
+    
+    if (envelope) {
+      if (roomCenter.x < envelope.minX || roomCenter.x > envelope.maxX ||
+          roomCenter.y < envelope.minY || roomCenter.y > envelope.maxY) {
+        exclusionReason = 'outside_drawing_envelope';
+      }
+    }
+    
+    // Dimension filtering
+    if (!exclusionReason) {
+      // Handles formats like 12'.7, 16'-4 1/2", 10', 8"-6"
+      const isDimension = /^\d+['′]?[-\.\s]?\d*\s?(1\/2|1\/4|3\/4)?["″]?$/.test(rawText);
+      if (isDimension) {
+        exclusionReason = 'dimension_annotation';
+      } else {
+        // Log partial dimension matches (contains numbers and ' or " but failed full regex)
+        if (/\d/.test(rawText) && /['′"″]/.test(rawText)) {
+          console.log(`[correlateRooms] Dimension-like string rejected by regex: "${rawText}"`);
+        }
+      }
+    }
+    
     // Bug Fix 2: Structural exclusions
     const isFloorHeader = /^(first|second|third|fourth|ground)\s+floor$/i.test(rawText);
     const isTooLong = rawText.length > 40;
     const hasLegendKeywords = ["alarm", "extinguisher", "egress", "shut off", "exit", "means of"].some(kw => lowerRaw.includes(kw));
     const isTitleText = rawText === rawText.toUpperCase() && rawText.length > 15;
 
-    if (isFloorHeader || isTooLong || hasLegendKeywords || isTitleText) {
-      console.log(`[correlateRooms] Structural exclusion for: "${rawText}" (needs_review=true)`);
+    if (!exclusionReason && (isFloorHeader || isTooLong || hasLegendKeywords || isTitleText)) {
+       exclusionReason = 'keyword_exclusion';
+    }
+
+    if (exclusionReason) {
+      console.log(`[correlateRooms] Exclusion (${exclusionReason}) for: "${rawText}" (needs_review=true)`);
       // Still insert, but mark as needs review and keep raw text
-      const roomCenter = computeCenter(merged);
       const matchedWallIds = [];
       for (const wall of wallDetections) {
         const wallCenter = computeCenter(wall);
@@ -126,8 +175,8 @@ async function correlateRooms(pageId) {
       }
       
       await db.query(
-        `INSERT INTO rooms (page_id, room_label, raw_ocr_text, confidence, bbox_x, bbox_y, bbox_width, bbox_height, matched_wall_ids, needs_review) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [pageId, rawText, rawText, merged.confidence, merged.bbox_x, merged.bbox_y, merged.bbox_width, merged.bbox_height, matchedWallIds, true]
+        `INSERT INTO rooms (page_id, room_label, raw_ocr_text, confidence, bbox_x, bbox_y, bbox_width, bbox_height, matched_wall_ids, needs_review, exclusion_reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+        [pageId, rawText, rawText, merged.confidence, merged.bbox_x, merged.bbox_y, merged.bbox_width, merged.bbox_height, matchedWallIds, true, exclusionReason]
       );
       continue;
     }
@@ -170,7 +219,7 @@ async function correlateRooms(pageId) {
     }
     
     // Step C: Spatial correlation with walls
-    const roomCenter = computeCenter(merged);
+    
     const matchedWallIds = [];
     
     for (const wall of wallDetections) {
@@ -185,9 +234,9 @@ async function correlateRooms(pageId) {
     // Insert final room entry into the database
     await db.query(
       `INSERT INTO rooms 
-       (page_id, room_label, raw_ocr_text, confidence, bbox_x, bbox_y, bbox_width, bbox_height, matched_wall_ids, needs_review) 
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [pageId, finalLabel, rawText, merged.confidence, merged.bbox_x, merged.bbox_y, merged.bbox_width, merged.bbox_height, matchedWallIds, needsReview]
+       (page_id, room_label, raw_ocr_text, confidence, bbox_x, bbox_y, bbox_width, bbox_height, matched_wall_ids, needs_review, exclusion_reason) 
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [pageId, finalLabel, rawText, merged.confidence, merged.bbox_x, merged.bbox_y, merged.bbox_width, merged.bbox_height, matchedWallIds, needsReview, null]
     );
   }
 }

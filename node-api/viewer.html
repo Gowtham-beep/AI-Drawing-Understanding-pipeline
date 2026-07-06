@@ -123,8 +123,8 @@
     </div>
     
     <div id="side-panel">
-      <h3>Legend & Title Text</h3>
-      <div id="side-panel-content"></div>
+      <h3 id="header-keywords">Legend & Title Text</h3>
+      <div id="side-panel-keywords"></div>
     </div>
   </div>
 
@@ -227,13 +227,13 @@
       if (!currentData) return;
       
       const overlays = document.getElementById('overlays');
-      const sidePanelContent = document.getElementById('side-panel-content');
+      const sidePanelKeywords = document.getElementById('side-panel-keywords');
       const sidePanel = document.getElementById('side-panel');
       const showNoise = document.getElementById('toggle-noise').checked;
       
       overlays.innerHTML = '';
-      sidePanelContent.innerHTML = '';
-      let hasSidePanelItems = false;
+      sidePanelKeywords.innerHTML = '';
+      let hasKeywordItems = false;
       
       // 1. Filter, deduplicate, and draw Structural Detections
       let finalDetections = [];
@@ -297,16 +297,25 @@
       const placedLabels = [];
       
       currentData.rooms.forEach(r => {
-        const noise = isNoiseText(r.raw_ocr_text);
+        const isOutside = r.exclusion_reason === 'outside_drawing_envelope';
+        const isDimension = r.exclusion_reason === 'dimension_annotation';
+        const isNoise = isDimension || isNoiseText(r.raw_ocr_text);
+        const noise = isOutside || isNoise;
         
         if (noise) {
           if (!showNoise) return; // Hide completely if untoggled
-          // Stack in side panel
+          
+          if (isOutside && !isNoise) {
+            return; // Completely hide text that is merely outside the drawing bounds
+          }
+          
+          // Stack in side panel section
           const div = document.createElement('div');
           div.className = 'side-panel-item';
           div.textContent = r.raw_ocr_text;
-          sidePanelContent.appendChild(div);
-          hasSidePanelItems = true;
+          
+          sidePanelKeywords.appendChild(div);
+          hasKeywordItems = true;
           return;
         }
         
@@ -354,7 +363,8 @@
         overlays.appendChild(div);
       });
       
-      sidePanel.style.display = (hasSidePanelItems && showNoise) ? 'block' : 'none';
+      document.getElementById('header-keywords').style.display = hasKeywordItems ? 'block' : 'none';
+      sidePanel.style.display = (hasKeywordItems && showNoise) ? 'block' : 'none';
     }
   </script>
 </body>
