@@ -2,39 +2,61 @@
 <html>
 <head>
   <title>Floor Plan Verification</title>
+  <script src="https://unpkg.com/panzoom/dist/panzoom.min.js"></script>
   <style>
     body { font-family: sans-serif; padding: 20px; background: #f8f9fa; color: #333; margin: 0; }
     .controls { margin-bottom: 20px; display: flex; gap: 10px; align-items: center; }
-    input, button { padding: 8px; font-size: 14px; }
+    input, button { padding: 8px; font-size: 14px; cursor: pointer; }
     
     #main-layout { display: flex; gap: 20px; align-items: flex-start; }
     
-    #container {
-      position: relative;
-      display: inline-block;
-      max-width: 1200px;
+    #wrapper {
+      width: 1200px;
+      height: 800px;
+      overflow: hidden;
       background: white;
       box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+      position: relative;
+      cursor: grab;
     }
+    #wrapper:active { cursor: grabbing; }
+    
+    #transform-container {
+      position: relative;
+      transform-origin: 0 0;
+    }
+    
     #floorplan-img {
       max-width: 100%;
       height: auto;
       display: block;
+      pointer-events: none; /* Let drag events pass to container */
     }
+    
+    #overlays {
+      position: absolute;
+      top: 0; left: 0;
+      width: 100%; height: 100%;
+      pointer-events: none; /* So mouse events hit the image below */
+    }
+    
     .box {
       position: absolute;
       border: 2px solid;
       box-sizing: border-box;
       pointer-events: none;
     }
+    
     .structural-label {
       font-size: 9px;
       background: rgba(255,255,255,0.8);
-      color: inherit;
+      color: #9333EA; /* Purple for structural text */
       padding: 0 2px;
       position: absolute;
       top: 0; left: 0;
+      font-weight: bold;
     }
+    
     .room-label {
       position: absolute;
       background: rgba(255,255,255,0.95);
@@ -47,9 +69,9 @@
       z-index: 10;
     }
     
-    .legend { margin-bottom: 20px; display: flex; gap: 20px; font-size: 14px; }
+    .legend { margin-bottom: 20px; display: flex; gap: 20px; font-size: 14px; flex-wrap: wrap; }
     .legend-item { display: flex; align-items: center; gap: 8px; }
-    .legend-box { width: 16px; height: 16px; border: 2px solid; }
+    .legend-box { width: 16px; height: 16px; border: 2px solid; box-sizing: border-box; }
     
     #side-panel {
       width: 320px;
@@ -57,7 +79,7 @@
       padding: 15px;
       box-shadow: 0 4px 6px rgba(0,0,0,0.1);
       display: none;
-      max-height: 80vh;
+      max-height: 800px;
       overflow-y: auto;
     }
     #side-panel h3 { margin-top: 0; font-size: 16px; }
@@ -76,6 +98,7 @@
     <input type="text" id="job-id" placeholder="Paste Job ID here" style="width: 320px;">
     <input type="number" id="page-num" value="1" style="width: 80px;" placeholder="Page">
     <button onclick="loadData()">Load Overlay</button>
+    <button onclick="resetZoom()">Fit to screen</button>
     <label style="margin-left: 20px; cursor: pointer; display: flex; align-items: center; gap: 5px;">
       <input type="checkbox" id="toggle-noise" onchange="renderOverlays()"> 
       Show non-room text (legend/title)
@@ -85,13 +108,18 @@
   <div class="legend">
     <div class="legend-item"><div class="legend-box" style="border-color: #10b981; background: rgba(16,185,129,0.1);"></div>Confirmed Room</div>
     <div class="legend-item"><div class="legend-box" style="border-color: #DC2626; background: rgba(220,38,38,0.1);"></div>Needs Review</div>
-    <div class="legend-item"><div class="legend-box" style="border-color: rgba(100,100,100,1); background: transparent;"></div>Structural</div>
+    <div class="legend-item"><div class="legend-box" style="border-color: #9333EA; background: transparent;"></div>Structural (High Conf)</div>
+    <div class="legend-item">
+      <div style="width:12px; height:12px; background:#DC2626; border-radius:50%; border:2px solid white; margin-left:2px; margin-right:4px;"></div> Structural (Low Conf)
+    </div>
   </div>
 
   <div id="main-layout">
-    <div id="container">
-      <img id="floorplan-img" src="" alt="Floor plan will appear here" style="display: none;">
-      <div id="overlays"></div>
+    <div id="wrapper">
+      <div id="transform-container">
+        <img id="floorplan-img" src="" alt="Floor plan will appear here" style="display: none;">
+        <div id="overlays"></div>
+      </div>
     </div>
     
     <div id="side-panel">
@@ -104,6 +132,7 @@
     let currentData = null;
     let currentScaleX = 1;
     let currentScaleY = 1;
+    let pzInstance = null;
 
     async function loadData() {
       const jobId = document.getElementById('job-id').value.trim();
@@ -118,15 +147,37 @@
       currentData = await res.json();
       
       const img = document.getElementById('floorplan-img');
+      const container = document.getElementById('transform-container');
       
       img.onload = () => {
         img.style.display = 'block';
         currentScaleX = img.width / img.naturalWidth;
         currentScaleY = img.height / img.naturalHeight;
+        
+        // Initialize panzoom
+        if (!pzInstance) {
+          pzInstance = panzoom(container, {
+            maxZoom: 4,
+            minZoom: 0.5,
+            bounds: true,
+            boundsPadding: 0.1
+          });
+        } else {
+          // Reset zoom for new image
+          resetZoom();
+        }
+        
         renderOverlays();
       };
       
       img.src = currentData.imageUrl;
+    }
+    
+    function resetZoom() {
+      if (pzInstance) {
+        pzInstance.moveTo(0, 0);
+        pzInstance.zoomAbs(0, 0, 1);
+      }
     }
     
     function isNoiseText(rawText) {
@@ -189,9 +240,6 @@
       currentData.detections.forEach(d => {
         if (d.type !== 'structural') return;
         
-        // Filter out low confidence Walls
-        if (d.label.toLowerCase() === 'wall' && d.confidence < 0.5) return;
-        
         // Deduplicate overlap > 50%
         const duplicateIndex = finalDetections.findIndex(fd => fd.label === d.label && calculateIoU(fd, d) > 0.5);
         if (duplicateIndex !== -1) {
@@ -204,6 +252,28 @@
       });
       
       finalDetections.forEach(d => {
+        // Low confidence structural detections get a red pin instead of a box
+        if (d.confidence < 0.5) {
+          const centerX = (d.x + d.width / 2) * currentScaleX;
+          const centerY = (d.y + d.height / 2) * currentScaleY;
+          
+          const dot = document.createElement('div');
+          dot.style.position = 'absolute';
+          dot.style.left = (centerX - 6) + 'px';
+          dot.style.top = (centerY - 6) + 'px';
+          dot.style.width = '12px';
+          dot.style.height = '12px';
+          dot.style.backgroundColor = '#DC2626'; // Red
+          dot.style.borderRadius = '50%';
+          dot.style.border = '2px solid white';
+          dot.style.boxSizing = 'border-box';
+          dot.title = d.label + ' (low conf: ' + d.confidence.toFixed(2) + ')';
+          
+          overlays.appendChild(dot);
+          return; // Skip drawing full bounding box
+        }
+      
+        // High confidence structural detections get purple/magenta borders
         const div = document.createElement('div');
         div.className = 'box';
         div.style.left = (d.x * currentScaleX) + 'px';
@@ -211,19 +281,13 @@
         div.style.width = (d.width * currentScaleX) + 'px';
         div.style.height = (d.height * currentScaleY) + 'px';
         
-        const isRed = d.needs_review || d.confidence < 0.5;
-        div.style.borderColor = isRed ? '#DC2626' : 'rgba(100, 100, 100, 1.0)';
-        // No fill/shading for structural boxes
+        div.style.borderColor = '#9333EA'; // Purple/Magenta
         div.style.backgroundColor = 'transparent'; 
         
         // Inline tag
         const label = document.createElement('div');
         label.className = 'structural-label';
         label.textContent = d.label;
-        if (isRed) {
-          label.style.color = '#DC2626';
-          label.style.fontWeight = 'bold';
-        }
         div.appendChild(label);
         
         overlays.appendChild(div);
