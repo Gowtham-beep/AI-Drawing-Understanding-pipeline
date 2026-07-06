@@ -1,5 +1,6 @@
 require('dotenv').config();
 const fastify = require('fastify')({ logger: true });
+const fastifyStatic = require('@fastify/static');
 const fastifyMultipart = require('@fastify/multipart');
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +13,11 @@ const UPLOAD_BASE_DIR = process.env.UPLOAD_BASE_DIR || path.join(__dirname, '..'
 if (!fs.existsSync(UPLOAD_BASE_DIR)) {
   fs.mkdirSync(UPLOAD_BASE_DIR, { recursive: true });
 }
+
+fastify.register(fastifyStatic, {
+  root: path.join(__dirname, '..', 'uploads'),
+  prefix: '/uploads/',
+});
 
 fastify.register(fastifyMultipart, {
   limits: {
@@ -143,6 +149,34 @@ fastify.get('/api/job/:id/rooms', async (request, reply) => {
     }
     
     return { jobId: id, pages: grouped };
+  } catch (error) {
+    return reply.code(500).send({ error: 'Internal server error' });
+  }
+});
+
+fastify.get('/viewer', async (request, reply) => {
+  const html = fs.readFileSync(path.join(__dirname, 'viewer.html'), 'utf8');
+  reply.type('text/html').send(html);
+});
+
+fastify.get('/api/job/:id/page/:pageNumber/overlay-data', async (request, reply) => {
+  const { id, pageNumber } = request.params;
+  try {
+    const pageRes = await db.query('SELECT id, image_path FROM pages WHERE job_id = $1 AND page_number = $2', [id, parseInt(pageNumber)]);
+    if (pageRes.rows.length === 0) {
+      return reply.code(404).send({ error: 'Page not found' });
+    }
+    const pageId = pageRes.rows[0].id;
+    const imageFilename = pageRes.rows[0].image_path;
+    const imageUrl = `/uploads/pngs/${imageFilename}`;
+    
+    const detRes = await db.query('SELECT type, label, confidence, bbox_x as x, bbox_y as y, bbox_width as width, bbox_height as height, needs_review FROM detections WHERE page_id = $1', [pageId]);
+    const detections = detRes.rows;
+    
+    const roomRes = await db.query('SELECT room_label, raw_ocr_text, confidence, bbox_x as x, bbox_y as y, bbox_width as width, bbox_height as height, needs_review FROM rooms WHERE page_id = $1', [pageId]);
+    const rooms = roomRes.rows;
+    
+    return { imageUrl, detections, rooms };
   } catch (error) {
     return reply.code(500).send({ error: 'Internal server error' });
   }
