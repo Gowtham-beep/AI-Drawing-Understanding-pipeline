@@ -2,7 +2,7 @@ require('dotenv').config();
 const { Worker } = require('bullmq');
 const axios = require('axios');
 const db = require('./db');
-const correlateRooms = require('./correlateRooms');
+const { correlateRooms, computeDrawingEnvelope } = require('./correlateRooms');
 
 const PYTHON_API_URL = process.env.PYTHON_API_URL || 'http://localhost:8000/rasterize';
 const PYTHON_DETECT_URL = process.env.PYTHON_DETECT_URL || 'http://localhost:8000/detect';
@@ -48,9 +48,18 @@ const worker = new Worker('pdf-processing', async job => {
       
       // Call Vectorize Walls
       try {
+        const structuralRes = await db.query(
+          "SELECT type, label, confidence, bbox_x, bbox_y, bbox_width, bbox_height FROM detections WHERE page_id = $1 AND type = 'structural'",
+          [pageId]
+        );
+        let envelope = computeDrawingEnvelope(structuralRes.rows);
+        if (envelope) {
+          console.log(`[worker] Page ${pageId} vectorizer envelope: x:[${envelope.min_x}, ${envelope.max_x}], y:[${envelope.min_y}, ${envelope.max_y}]`);
+        }
+
         const wallBoxes = [];
         const wallRes = await db.query(
-          "SELECT bbox_x, bbox_y, bbox_width, bbox_height FROM detections WHERE page_id = $1 AND type = 'structural' AND label ILIKE 'wall' AND confidence >= 0.5",
+          "SELECT bbox_x, bbox_y, bbox_width, bbox_height FROM detections WHERE page_id = $1 AND type = 'structural' AND label ILIKE 'wall' AND confidence >= 0.25",
           [pageId]
         );
         for (const row of wallRes.rows) {
@@ -59,9 +68,12 @@ const worker = new Worker('pdf-processing', async job => {
           });
         }
         
+        console.log(`Sending ${wallBoxes.length} wall_boxes to vectorizer for page ${page.page_number}`);
+        
         const vecRes = await axios.post(PYTHON_VECTORIZE_URL, {
           image_path: page.image_path,
-          wall_boxes: wallBoxes
+          wall_boxes: wallBoxes,
+          drawing_envelope: envelope
         });
         
         for (const line of vecRes.data.wall_lines) {

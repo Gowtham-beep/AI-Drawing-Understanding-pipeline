@@ -14,6 +14,23 @@ const WALL_RADIUS_PX = 300;
 const X_GAP_THRESHOLD_PX = 40;
 const DRAWING_ENVELOPE_MARGIN = 150;
 
+function computeDrawingEnvelope(detections) {
+  const allStructural = detections.filter(d => d.type === 'structural' && d.confidence >= 0.5 && d.label.toLowerCase() !== 'wall');
+  if (allStructural.length === 0) return null;
+  
+  const minX = Math.min(...allStructural.map(d => d.bbox_x));
+  const minY = Math.min(...allStructural.map(d => d.bbox_y));
+  const maxX = Math.max(...allStructural.map(d => d.bbox_x + d.bbox_width));
+  const maxY = Math.max(...allStructural.map(d => d.bbox_y + d.bbox_height));
+  
+  return {
+    min_x: minX - DRAWING_ENVELOPE_MARGIN,
+    min_y: minY - DRAWING_ENVELOPE_MARGIN,
+    max_x: maxX + DRAWING_ENVELOPE_MARGIN,
+    max_y: maxY + DRAWING_ENVELOPE_MARGIN
+  };
+}
+
 function boxesOverlapY(b1, b2) {
   // Check if two boxes overlap vertically
   const b1_bottom = b1.bbox_y + b1.bbox_height;
@@ -52,22 +69,9 @@ async function correlateRooms(pageId) {
   
   const textDetections = detections.filter(d => d.type === 'text_label');
   const wallDetections = detections.filter(d => d.type === 'structural' && d.label.toLowerCase() === 'wall');
-  const allStructural = detections.filter(d => d.type === 'structural' && d.confidence >= 0.5);
-  
-  let envelope = null;
-  if (allStructural.length > 0) {
-    const minX = Math.min(...allStructural.map(d => d.bbox_x));
-    const minY = Math.min(...allStructural.map(d => d.bbox_y));
-    const maxX = Math.max(...allStructural.map(d => d.bbox_x + d.bbox_width));
-    const maxY = Math.max(...allStructural.map(d => d.bbox_y + d.bbox_height));
-    
-    envelope = {
-      minX: minX - DRAWING_ENVELOPE_MARGIN,
-      minY: minY - DRAWING_ENVELOPE_MARGIN,
-      maxX: maxX + DRAWING_ENVELOPE_MARGIN,
-      maxY: maxY + DRAWING_ENVELOPE_MARGIN
-    };
-    console.log(`[correlateRooms] Page ${pageId} envelope: x:[${envelope.minX}, ${envelope.maxX}], y:[${envelope.minY}, ${envelope.maxY}]`);
+  let envelope = computeDrawingEnvelope(detections);
+  if (envelope) {
+    console.log(`[correlateRooms] Page ${pageId} envelope: x:[${envelope.min_x}, ${envelope.max_x}], y:[${envelope.min_y}, ${envelope.max_y}]`);
   } else {
     console.warn(`[correlateRooms] WARNING: No valid structural detections for page ${pageId}, skipping spatial envelope filter.`);
   }
@@ -134,8 +138,8 @@ async function correlateRooms(pageId) {
     let exclusionReason = null;
     
     if (envelope) {
-      if (roomCenter.x < envelope.minX || roomCenter.x > envelope.maxX ||
-          roomCenter.y < envelope.minY || roomCenter.y > envelope.maxY) {
+      if (roomCenter.x < envelope.min_x || roomCenter.x > envelope.max_x ||
+          roomCenter.y < envelope.min_y || roomCenter.y > envelope.max_y) {
         exclusionReason = 'outside_drawing_envelope';
       }
     }
@@ -241,4 +245,4 @@ async function correlateRooms(pageId) {
   }
 }
 
-module.exports = correlateRooms;
+module.exports = { correlateRooms, computeDrawingEnvelope };

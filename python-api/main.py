@@ -178,9 +178,9 @@ import numpy as np
 import base64
 import math
 
-CANNY_LOW = 50
-CANNY_HIGH = 150
-HOUGH_MIN_LENGTH = 60
+CANNY_LOW = 40
+CANNY_HIGH = 120
+HOUGH_MIN_LENGTH = 100
 HOUGH_MAX_GAP = 15
 HOUGH_THRESHOLD = 40
 WALL_BOX_MARGIN = 20
@@ -188,6 +188,7 @@ WALL_BOX_MARGIN = 20
 class VectorizeRequest(BaseModel):
     image_path: str
     wall_boxes: List[BBox]
+    drawing_envelope: Optional[dict] = None
 
 class WallLine(BaseModel):
     x1: int
@@ -308,21 +309,39 @@ async def vectorize_walls(request: VectorizeRequest, debug: bool = False):
             raw_lines.append([int(x1), int(y1), int(x2), int(y2)])
             
     filtered_lines = []
-    for l in raw_lines:
-        mx = (l[0] + l[2]) / 2.0
-        my = (l[1] + l[3]) / 2.0
-        keep = False
-        for box in request.wall_boxes:
-            if (box.x - WALL_BOX_MARGIN <= mx <= box.x + box.width + WALL_BOX_MARGIN) and \
-               (box.y - WALL_BOX_MARGIN <= my <= box.y + box.height + WALL_BOX_MARGIN):
-                keep = True
-                break
-        if keep:
-            filtered_lines.append(l)
+    if not request.wall_boxes:
+        print("No wall_boxes provided - using unfiltered long-line fallback")
+        for l in raw_lines:
+            if dist(l[0], l[1], l[2], l[3]) >= 100:
+                filtered_lines.append(l)
+    else:
+        for l in raw_lines:
+            mx = (l[0] + l[2]) / 2.0
+            my = (l[1] + l[3]) / 2.0
+            keep = False
+            for box in request.wall_boxes:
+                if (box.x - WALL_BOX_MARGIN <= mx <= box.x + box.width + WALL_BOX_MARGIN) and \
+                   (box.y - WALL_BOX_MARGIN <= my <= box.y + box.height + WALL_BOX_MARGIN):
+                    keep = True
+                    break
+            if keep:
+                filtered_lines.append(l)
             
-    merged_lines = merge_collinear_segments(filtered_lines)
+    envelope_filtered = []
+    if request.drawing_envelope:
+        env = request.drawing_envelope
+        for l in filtered_lines:
+            mx = (l[0] + l[2]) / 2.0
+            my = (l[1] + l[3]) / 2.0
+            if env.get('min_x', 0) <= mx <= env.get('max_x', 0) and \
+               env.get('min_y', 0) <= my <= env.get('max_y', 0):
+                envelope_filtered.append(l)
+    else:
+        envelope_filtered = filtered_lines
+            
+    merged_lines = merge_collinear_segments(envelope_filtered)
     
-    print(f"Hough lines: {len(raw_lines)} -> Filtered: {len(filtered_lines)} -> Merged: {len(merged_lines)}")
+    print(f"Hough lines: {len(raw_lines)} -> Filtered (wall_box): {len(filtered_lines)} -> Filtered (envelope): {len(envelope_filtered)} -> Merged: {len(merged_lines)}")
     
     wall_lines = []
     for l in merged_lines:
